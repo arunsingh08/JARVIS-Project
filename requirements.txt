@@ -4,6 +4,6 @@ pyttsx3
 pygame
 numpy
 python-dotenv
-google-genai
+groq
 PyAudio
 eel
