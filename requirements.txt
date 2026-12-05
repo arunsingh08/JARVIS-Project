@@ -1,0 +1,9 @@
+SpeechRecognition
+edge-tts
+pyttsx3
+pygame
+numpy
+python-dotenv
+google-genai
+PyAudio
+eel

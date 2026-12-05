@@ -1,0 +1,1416 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    html,
+    body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      background: #000000;
+      color: #ffffff;
+      font-family: Arial, sans-serif;
+    }
+    #app-wrap {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #000000;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      cursor: default;
+    }
+    #err {
+      display: none;
+      position: absolute;
+      inset: 0;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      text-align: center;
+      font-size: 12px;
+      background: #111111;
+      color: #ffffff;
+      z-index: 30;
+    }
+    #hud-ui {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 16px;
+      pointer-events: none;
+      z-index: 20;
+    }
+    #top-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: transparent;
+      padding: 8px 14px;
+      border-radius: 8px;
+      border: none;
+      pointer-events: auto;
+    }
+    #status-text {
+      font-size: 13px;
+      font-weight: 600;
+      color: #fdba74;
+    }
+    #hearing-text {
+      font-size: 12px;
+      color: #d4d4d8;
+    }
+    #chat-log {
+      pointer-events: auto;
+      margin: auto auto auto 0;
+      max-height: 42vh;
+      width: 100%;
+      max-width: 440px;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      scrollbar-width: none;
+      -ms-overflow-style: none;
+      background: transparent;
+      padding: 12px;
+      border-radius: 8px;
+      border: none;
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    #chat-log::-webkit-scrollbar {
+      display: none;
+      width: 0;
+      height: 0;
+    }
+    #chat-log.has-top-fade {
+      -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 18%, #000 100%);
+      mask-image: linear-gradient(to bottom, transparent 0%, #000 18%, #000 100%);
+    }
+    #chat-log > div {
+      margin-bottom: 6px;
+    }
+    #controls-bar {
+      pointer-events: auto;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: rgba(12, 12, 14, 0.88);
+      padding: 10px;
+      border-radius: 10px;
+      border: 1px solid rgba(249, 115, 22, 0.5);
+    }
+    #msg-input {
+      flex: 1;
+      min-width: 0;
+      background: #18181b;
+      color: #ffffff;
+      padding: 10px 12px;
+      border-radius: 6px;
+      font-size: 14px;
+      border: 1px solid #3f3f46;
+      outline: none;
+    }
+    #msg-input:focus {
+      border-color: #fb923c;
+    }
+    #send-btn {
+      padding: 10px 16px;
+      background: #ea580c;
+      color: #ffffff;
+      border: none;
+      border-radius: 6px;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    #send-btn:hover {
+      background: #f97316;
+    }
+    #mic-btn {
+      padding: 10px 16px;
+      background: #27272a;
+      color: #ffffff;
+      border: 1px solid rgba(249, 115, 22, 0.6);
+      border-radius: 6px;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    #mic-btn:hover {
+      background: #3f3f46;
+    }
+  </style>
+</head>
+<body>
+  <div id="app-wrap">
+    <canvas id="glcanvas"></canvas>
+    <div id="err"></div>
+
+    <div id="hud-ui">
+      <div id="top-bar">
+        <span id="status-text">Ready</span>
+        <span id="hearing-text">Mic: OFF</span>
+      </div>
+
+      <div id="chat-log">
+        <div id="connection-message" style="color: #fed7aa;">System: JARVIS HTML UI connected.</div>
+      </div>
+
+      <div id="controls-bar">
+        <input id="msg-input" type="text" placeholder="Type message..." />
+        <button id="send-btn" type="button" onclick="sendFromUi()">Send</button>
+        <button id="mic-btn" type="button" onclick="toggleMicFromUi()">Mic ON</button>
+      </div>
+    </div>
+  </div>
+
+<script src="/eel.js"></script>
+<script>
+  window.jarvisIsListening = false;
+  window.jarvisVoiceLevel = 0;
+  window.jarvisVoicePeak = 0;
+  window.jarvisVoiceKick = 0;
+
+  let voiceAnalysisGeneration = 0;
+  let voiceAudioContext = null;
+  let voiceStream = null;
+  let voiceAnalyser = null;
+  let voiceSource = null;
+  let voiceAudioFrame = 0;
+  let voiceTimeData = null;
+  let voiceFrequencyData = null;
+  let voiceNoiseFloor = 0.003;
+  let voiceStartedAt = 0;
+  let voiceLastLoudAt = 0;
+  let voiceIsActive = false;
+
+  function clamp(value, min, max) {
+    return Math.max(min, Math.min(max, value));
+  }
+
+  window.setTimeout(() => {
+    const connectionMessage = document.getElementById('connection-message');
+    if (connectionMessage) connectionMessage.remove();
+  }, 5000);
+
+  function sampleVoiceAudio() {
+    if (!voiceAnalyser || !window.jarvisIsListening) return;
+
+    voiceAnalyser.getFloatTimeDomainData(voiceTimeData);
+    voiceAnalyser.getByteFrequencyData(voiceFrequencyData);
+
+    let sumSquares = 0;
+    for (let i = 0; i < voiceTimeData.length; i++) {
+      sumSquares += voiceTimeData[i] * voiceTimeData[i];
+    }
+    const rms = Math.sqrt(sumSquares / voiceTimeData.length);
+    const threshold = Math.max(0.008, voiceNoiseFloor * 2.6);
+    const now = performance.now();
+
+    if (rms > threshold) {
+      if (!voiceIsActive) {
+        voiceIsActive = true;
+        voiceStartedAt = now;
+      }
+      voiceLastLoudAt = now;
+    } else if (voiceIsActive && now - voiceLastLoudAt > 180) {
+      voiceIsActive = false;
+      voiceStartedAt = 0;
+    }
+
+    if (!voiceIsActive) {
+      voiceNoiseFloor += (rms - voiceNoiseFloor) * 0.025;
+    }
+
+    let bassTotal = 0;
+    let bassBins = 0;
+    const binWidth = voiceAudioContext.sampleRate / voiceAnalyser.fftSize;
+    const firstBassBin = Math.max(1, Math.floor(85 / binWidth));
+    const lastBassBin = Math.min(voiceFrequencyData.length, Math.ceil(340 / binWidth));
+    for (let i = firstBassBin; i < lastBassBin; i++) {
+      bassTotal += voiceFrequencyData[i];
+      bassBins++;
+    }
+    const bassLevel = bassBins ? clamp((bassTotal / bassBins - 18) / 100, 0, 1) : 0;
+    const volumeLevel = clamp((rms - threshold) * 11, 0, 1);
+    let targetLevel = 0;
+
+    if (voiceIsActive) {
+      const duration = Math.min(1, (now - voiceStartedAt) / 900);
+      const phraseLength = 0.35 + duration * 0.65;
+      targetLevel = (0.18 + volumeLevel * 0.58 + bassLevel * 0.24) * phraseLength;
+      window.jarvisVoicePeak = Math.max(window.jarvisVoicePeak, volumeLevel);
+    } else if (now - voiceLastLoudAt > 1200) {
+      window.jarvisVoicePeak = 0;
+    }
+
+    window.jarvisVoiceLevel = targetLevel;
+    voiceAudioFrame = requestAnimationFrame(sampleVoiceAudio);
+  }
+
+  function stopVoiceAnalysis() {
+    if (voiceAudioFrame) cancelAnimationFrame(voiceAudioFrame);
+    voiceAudioFrame = 0;
+    window.jarvisVoiceLevel = 0;
+    voiceIsActive = false;
+    voiceStartedAt = 0;
+    voiceLastLoudAt = 0;
+
+    if (voiceSource) voiceSource.disconnect();
+    voiceSource = null;
+    if (voiceStream) {
+      voiceStream.getTracks().forEach((track) => track.stop());
+    }
+    voiceStream = null;
+    voiceAnalyser = null;
+    voiceTimeData = null;
+    voiceFrequencyData = null;
+
+    if (voiceAudioContext && voiceAudioContext.state !== 'closed') {
+      voiceAudioContext.close().catch((error) => {
+        console.warn('Could not close the voice-reactive audio context:', error);
+      });
+    }
+    voiceAudioContext = null;
+  }
+
+  function setVoiceAnalysisEnabled(enabled) {
+    if (window.jarvisIsListening === enabled) return;
+    window.jarvisIsListening = enabled;
+    const generation = ++voiceAnalysisGeneration;
+
+    if (!enabled) {
+      stopVoiceAnalysis();
+      return;
+    }
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      console.warn('Voice-reactive animation requires microphone access in a secure browser context.');
+      return;
+    }
+
+    const AudioContextType = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextType) {
+      console.warn('Voice-reactive animation is unavailable because Web Audio is not supported.');
+      return;
+    }
+
+    try {
+      voiceAudioContext = new AudioContextType();
+    } catch (error) {
+      console.warn('Voice-reactive animation could not initialize Web Audio:', error);
+      return;
+    }
+
+    navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false }
+    }).then((stream) => {
+      if (!window.jarvisIsListening || generation !== voiceAnalysisGeneration) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+
+      voiceStream = stream;
+      voiceAnalyser = voiceAudioContext.createAnalyser();
+      voiceAnalyser.fftSize = 2048;
+      voiceAnalyser.smoothingTimeConstant = 0.15;
+      voiceSource = voiceAudioContext.createMediaStreamSource(stream);
+      voiceSource.connect(voiceAnalyser);
+      voiceTimeData = new Float32Array(voiceAnalyser.fftSize);
+      voiceFrequencyData = new Uint8Array(voiceAnalyser.frequencyBinCount);
+      voiceNoiseFloor = 0.003;
+      const startSampling = () => {
+        if (window.jarvisIsListening && generation === voiceAnalysisGeneration) {
+          voiceAudioFrame = requestAnimationFrame(sampleVoiceAudio);
+        }
+      };
+      if (voiceAudioContext.state === 'suspended') {
+        return voiceAudioContext.resume().then(startSampling);
+      } else {
+        startSampling();
+      }
+    }).catch((error) => {
+      if (generation === voiceAnalysisGeneration) {
+        stopVoiceAnalysis();
+        console.warn('Voice-reactive animation could not access microphone audio:', error);
+      }
+    });
+  }
+
+  const chatLogEl = document.getElementById('chat-log');
+
+  function updateChatFade() {
+    if (!chatLogEl) return;
+    chatLogEl.classList.toggle('has-top-fade', chatLogEl.scrollTop > 4);
+  }
+
+  chatLogEl.addEventListener('scroll', updateChatFade, { passive: true });
+  chatLogEl.addEventListener('wheel', (e) => {
+    e.stopPropagation();
+  }, { passive: true });
+
+  function appendChat(sender, message) {
+    const line = document.createElement('div');
+    line.style.color = sender === 'JARVIS' ? '#fcd34d' : sender === 'You' ? '#67e8f9' : '#a1a1aa';
+    line.textContent = `${sender}: ${message}`;
+    chatLogEl.appendChild(line);
+    chatLogEl.scrollTo({ top: chatLogEl.scrollHeight, behavior: 'smooth' });
+    updateChatFade();
+  }
+
+  function setStatus(status, hearing) {
+    if (status) {
+      document.getElementById('status-text').textContent = status;
+      setVoiceAnalysisEnabled(/listening|recording command/i.test(status));
+    }
+    if (hearing) {
+      document.getElementById('hearing-text').textContent = hearing;
+      const heardMatch = hearing.match(/^Heard:\s*(.+)$/i);
+      if (heardMatch && window.jarvisIsListening) {
+        const spokenLength = heardMatch[1].trim().length;
+        const wordLength = clamp(0.2 + spokenLength / 12, 0.2, 1);
+        const recognizedPulse = wordLength * (0.18 + window.jarvisVoicePeak * 0.62);
+        window.jarvisVoiceKick = Math.max(window.jarvisVoiceKick, recognizedPulse);
+      }
+    }
+  }
+
+  function setMicButtonLabel(isOn) {
+    const btn = document.getElementById('mic-btn');
+    btn.textContent = isOn ? 'Mic OFF' : 'Mic ON';
+    btn.style.background = isOn ? '#dc2626' : '#27272a';
+    setVoiceAnalysisEnabled(isOn);
+  }
+
+  function sendFromUi() {
+    const input = document.getElementById('msg-input');
+    const text = input.value.trim();
+    if (!text) return;
+    input.value = '';
+    appendChat('You', text);
+    if (window.eel && typeof eel.py_send_text === 'function') {
+      eel.py_send_text(text);
+    } else {
+      appendChat('System', 'Eel bridge not connected. Launch via JARVIS.py.');
+    }
+  }
+
+  document.getElementById('msg-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') sendFromUi();
+  });
+
+  function toggleMicFromUi() {
+    if (window.eel && typeof eel.py_toggle_mic === 'function') {
+      setVoiceAnalysisEnabled(!window.jarvisIsListening);
+      eel.py_toggle_mic();
+    } else {
+      appendChat('System', 'Eel bridge not connected. Launch via JARVIS.py.');
+    }
+  }
+
+  if (window.eel) {
+    eel.expose(appendChat);
+    eel.expose(setStatus);
+    eel.expose(setMicButtonLabel);
+  }
+</script>
+
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('glcanvas');
+  const errEl = document.getElementById('err');
+
+  function showError(msg) {
+    errEl.style.display = 'flex';
+    errEl.textContent = msg;
+  }
+
+  const gl = canvas.getContext('webgl2', {
+    alpha: false,
+    antialias: false,
+    depth: false,
+    stencil: false,
+    powerPreference: 'high-performance',
+    premultipliedAlpha: false
+  });
+
+  if (!gl) {
+    showError('WebGL2 is unavailable in this preview frame. Open jarvis_orb.html directly in Chrome/Edge.');
+    return;
+  }
+
+  const extColorFloat = gl.getExtension('EXT_color_buffer_float');
+  const extColorHalfFloat = gl.getExtension('EXT_color_buffer_half_float');
+  const useFloatFBO = !!(extColorFloat || extColorHalfFloat);
+
+  function compileShader(type, src) {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+      const log = gl.getShaderInfoLog(sh);
+      gl.deleteShader(sh);
+      throw new Error(log);
+    }
+    return sh;
+  }
+
+  function createProgram(vsSrc, fsSrc) {
+    const vs = compileShader(gl.VERTEX_SHADER, vsSrc);
+    const fs = compileShader(gl.FRAGMENT_SHADER, fsSrc);
+    const prog = gl.createProgram();
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      throw new Error(gl.getProgramInfoLog(prog));
+    }
+    return prog;
+  }
+
+  function getUniforms(prog, names) {
+    const out = {};
+    for (const n of names) out[n] = gl.getUniformLocation(prog, n);
+    return out;
+  }
+
+  const GLSL_NOISE = `
+    float hash13(vec3 p3) {
+      p3 = fract(p3 * 0.1031);
+      p3 += dot(p3, p3.zyx + 31.32);
+      return fract((p3.x + p3.y) * p3.z);
+    }
+    float hash12(vec2 p) {
+      vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+      p3 += dot(p3, p3.yzx + 33.33);
+      return fract((p3.x + p3.y) * p3.z);
+    }
+    float noise3(vec3 x) {
+      vec3 i = floor(x);
+      vec3 f = fract(x);
+      f = f * f * (3.0 - 2.0 * f);
+      return mix(
+        mix(mix(hash13(i + vec3(0,0,0)), hash13(i + vec3(1,0,0)), f.x),
+            mix(hash13(i + vec3(0,1,0)), hash13(i + vec3(1,1,0)), f.x), f.y),
+        mix(mix(hash13(i + vec3(0,0,1)), hash13(i + vec3(1,0,1)), f.x),
+            mix(hash13(i + vec3(0,1,1)), hash13(i + vec3(1,1,1)), f.x), f.y),
+        f.z
+      );
+    }
+    float fbm3(vec3 p) {
+      float v = 0.0;
+      float a = 0.5;
+      for (int i = 0; i < 4; i++) {
+        v += a * noise3(p);
+        p = p * 2.07 + vec3(13.1, 7.7, 5.3);
+        a *= 0.5;
+      }
+      return v;
+    }
+    vec3 curlOffset(vec3 p, float t) {
+      vec3 q = p * 3.1 + vec3(t * 0.35, -t * 0.28, t * 0.21);
+      float n1 = noise3(q) - 0.5;
+      float n2 = noise3(q + vec3(17.3, 9.2, 4.1)) - 0.5;
+      float n3 = noise3(q + vec3(5.7, 23.8, 11.9)) - 0.5;
+      return vec3(n1, n2, n3);
+    }
+  `;
+
+  const VS_QUAD = `#version 300 es
+  precision highp float;
+  out vec2 vUv;
+  void main() {
+    float x = float((gl_VertexID & 1) << 2) - 1.0;
+    float y = float((gl_VertexID & 2) << 1) - 1.0;
+    vUv = vec2(x, y) * 0.5 + 0.5;
+    gl_Position = vec4(x, y, 0.0, 1.0);
+  }`;
+
+  const FS_BACKDROP = `#version 300 es
+  precision highp float;
+  in vec2 vUv;
+  out vec4 fragColor;
+
+  uniform vec2 uRes;
+  uniform float uTime;
+  uniform float uSceneMix;
+  uniform float uEnergy;
+  uniform vec2 uOrbCenter;
+  uniform float uOrbScale;
+
+  ${GLSL_NOISE}
+
+  void main() {
+    vec2 uv = vUv;
+    float aspect = uRes.x / max(uRes.y, 1.0);
+    vec3 col = vec3(0.0, 0.0, 0.0);
+
+    if (uSceneMix > 0.001) {
+      vec3 room = vec3(0.018, 0.028, 0.058);
+      float topWash = exp(-length((uv - vec2(0.58, 0.88)) * vec2(0.8, 1.6)) * 1.4);
+      room += vec3(0.055, 0.095, 0.185) * topWash;
+
+      float leftCol = smoothstep(0.22, 0.18, uv.x) * smoothstep(0.05, 0.14, uv.x);
+      float pillarEdge = exp(-abs(uv.x - 0.215) * 180.0);
+      room = mix(room, vec3(0.022, 0.032, 0.06), leftCol * 0.8);
+      room += vec3(0.07, 0.10, 0.16) * pillarEdge * step(0.15, uv.y) * 0.45;
+
+      float leftBay = smoothstep(0.08, 0.0, uv.x) * smoothstep(0.15, 0.75, uv.y);
+      room += vec3(0.03, 0.055, 0.105) * leftBay;
+      float leftStrip = exp(-abs(uv.y - 0.185) * 260.0) * smoothstep(0.09, 0.04, uv.x);
+      room += vec3(0.22, 0.28, 0.38) * leftStrip * 0.55;
+
+      float diag1 = exp(-abs((uv.y - 0.98) + (uv.x - 0.48) * 0.48) * 140.0) * step(0.36, uv.x);
+      float diag2 = exp(-abs((uv.y - 0.92) + (uv.x - 0.44) * 0.48) * 180.0) * step(0.38, uv.x);
+      float diagBand = smoothstep(0.045, 0.0, abs((uv.y - 0.95) + (uv.x - 0.46) * 0.48)) * step(0.38, uv.x);
+      room += vec3(0.08, 0.13, 0.24) * diagBand * 0.55;
+      room += vec3(0.14, 0.22, 0.36) * (diag1 * 0.8 + diag2 * 0.45);
+
+      if (uv.x > 0.58 && uv.y > 0.21 && uv.y < 0.41) {
+        float stepCoord = (uv.y - 0.22) * 24.0;
+        float stepLine = exp(-abs(fract(stepCoord) - 0.5) * 18.0);
+        float stepFade = smoothstep(0.58, 0.82, uv.x) * smoothstep(0.21, 0.25, uv.y) * smoothstep(0.41, 0.35, uv.y);
+        room += vec3(0.08, 0.11, 0.17) * stepLine * stepFade * 0.55;
+      }
+
+      float vFrame1 = exp(-abs(uv.x - 0.36) * 220.0) * step(0.22, uv.y);
+      float vFrame2 = exp(-abs(uv.x - 0.66) * 220.0) * step(0.22, uv.y);
+      room += vec3(0.05, 0.08, 0.14) * (vFrame1 + vFrame2) * 0.35;
+
+      if (uv.y < 0.245) {
+        float fy = max(0.245 - uv.y, 0.002);
+        float z = 0.22 / fy;
+        float fx = (uv.x - 0.5) * aspect * z;
+        vec2 tileId = floor(vec2(fx * 1.15, z * 0.95));
+        float tileVar = hash12(tileId) * 0.012;
+        vec2 gf = abs(fract(vec2(fx * 1.15, z * 0.95)) - 0.5);
+        float grid = 1.0 - smoothstep(0.46, 0.495, max(gf.x, gf.y));
+        float floorFade = smoothstep(0.245, 0.18, uv.y);
+
+        vec3 floorCol = vec3(0.022, 0.032, 0.058) + tileVar;
+        floorCol = mix(vec3(0.05, 0.07, 0.11), floorCol, grid);
+
+        float dFloorOrb = length(vec2((uv.x - uOrbCenter.x) * aspect * 1.1, (uv.y - 0.14) * 3.8));
+        float bounce = exp(-dFloorOrb * dFloorOrb * 3.2) * (0.42 + 0.14 * uEnergy);
+        float specularStreak = exp(-abs(uv.x - uOrbCenter.x) * aspect * 6.5) * exp(-abs(uv.y - 0.13) * 14.0);
+        floorCol += vec3(0.95, 0.48, 0.10) * (bounce * 0.32 + specularStreak * 0.16) * (0.7 + 0.3 * grid);
+
+        float leg1 = exp(-abs(uv.x - 0.425) * 320.0) * smoothstep(0.06, 0.24, uv.y);
+        float leg2 = exp(-abs(uv.x - 0.585) * 320.0) * smoothstep(0.06, 0.24, uv.y);
+        floorCol += vec3(0.04, 0.05, 0.08) * (leg1 + leg2) * 0.5;
+
+        room = mix(room, floorCol, floorFade);
+      }
+
+      float floorTrim = exp(-abs(uv.y - 0.028) * 320.0);
+      room += vec3(0.85, 0.72, 0.52) * floorTrim * 0.75;
+      float ledgeLine = exp(-abs(uv.y - 0.238) * 360.0) * smoothstep(0.18, 0.3, uv.x);
+      room += vec3(0.12, 0.16, 0.23) * ledgeLine * 0.55;
+
+      float vig = 1.0 - dot(uv - 0.5, uv - 0.5) * 0.65;
+      room *= clamp(vig, 0.45, 1.0);
+      col = mix(vec3(0.0, 0.0, 0.0), room, uSceneMix);
+    }
+
+    float dCenter = length((uv - uOrbCenter) * vec2(aspect, 1.0));
+    float outsideOrb = smoothstep(uOrbScale * 1.02, uOrbScale * 1.30, dCenter);
+    float backgroundFlow = 0.0;
+    if (outsideOrb > 0.0) {
+      float columns = max(8.0, floor(uRes.x / 28.0));
+      float column = floor(uv.x * columns);
+      for (int i = 0; i < 6; i++) {
+        float particleId = float(i);
+        float seed = hash12(vec2(column, particleId + 11.0));
+        float speed = mix(0.16, 0.28, hash12(vec2(column, particleId + 29.0)));
+        float particleY = fract(seed + uTime * speed);
+        float particleX = (column + mix(0.18, 0.82, hash12(vec2(column, particleId + 47.0)))) / columns;
+        vec2 delta = (uv - vec2(particleX, particleY)) * uRes;
+        float particle = exp(-dot(delta, delta) * 0.22);
+        backgroundFlow += particle * (0.35 + seed * 0.65);
+      }
+    }
+
+    col += vec3(1.0, 0.38, 0.055) * backgroundFlow * outsideOrb * 1.15;
+    col += vec3(0.08, 0.025, 0.003) * exp(-dCenter * 3.6) * (0.42 + 0.18 * uEnergy) * uSceneMix;
+    fragColor = vec4(col, 1.0);
+  }`;
+
+  const VS_VOLUME = VS_QUAD;
+
+  const FS_VOLUME = `#version 300 es
+  precision highp float;
+  in vec2 vUv;
+  out vec4 fragColor;
+
+  uniform vec2 uRes;
+  uniform float uTime;
+  uniform float uEnergy;
+  uniform mat3 uRot;
+  uniform vec2 uOrbCenter;
+  uniform float uOrbScale;
+
+  ${GLSL_NOISE}
+
+  void main() {
+    float aspect = uRes.x / max(uRes.y, 1.0);
+    vec2 p = (vUv - uOrbCenter) * vec2(aspect, 1.0) / uOrbScale;
+    float r = length(p);
+    if (r > 1.55) {
+      fragColor = vec4(0.0);
+      return;
+    }
+
+    vec3 col = vec3(0.0);
+
+    float shellR = 0.685;
+    if (r < 0.85) {
+      float z = sqrt(max(0.0, shellR * shellR - r * r));
+      vec3 surfFront = uRot * vec3(p, z);
+
+      float nFront = fbm3(surfFront * 4.5 + vec3(uTime * 0.18, -uTime * 0.14, uTime * 0.1));
+
+      float rimBand = exp(-pow((r - shellR * 0.985) / 0.055, 2.0));
+
+      float shellIntensity = rimBand * 0.28 * (0.42 + 1.05 * pow(max(nFront, 1e-4), 1.4));
+      col += vec3(1.05, 0.35, 0.03) * shellIntensity * (0.55 + 0.32 * uEnergy);
+    }
+
+    float coreTight = exp(-r * r * 130.0);
+    float coreMid   = exp(-r * r * 25.0);
+    float coreCloud = 0.0;
+    if (r < 0.45) {
+      coreCloud = exp(-r * r * 13.0) * (0.55 + 0.45 * fbm3(vec3(p * 7.0, uTime * 0.25)));
+    }
+    col += vec3(1.75, 0.92, 0.20) * coreTight * (0.72 + 0.38 * uEnergy);
+    col += vec3(1.15, 0.50, 0.08) * (coreMid * 0.42 + coreCloud * 0.24);
+
+    fragColor = vec4(col, 1.0);
+  }`;
+
+  const VS_RIBBON = `#version 300 es
+  precision highp float;
+  in vec2 aCorner;
+  in vec3 aP0;
+  in vec3 aP1;
+  in vec4 aProps;
+  in vec4 aMeta;
+
+  uniform vec2 uRes;
+  uniform float uTime;
+  uniform float uEnergy;
+  uniform mat3 uRot;
+  uniform vec2 uOrbCenter;
+  uniform float uOrbScale;
+
+  out vec2 vLocal;
+  out float vIntensity;
+  out float vTemp;
+  out float vPhase;
+  out float vLayer;
+  out float vU;
+
+  ${GLSL_NOISE}
+
+  vec3 displace(vec3 p, float turbAmp, float speed, float phase, float layer) {
+    float t = uTime * speed + phase;
+    if (layer < 0.5) {
+      vec3 c = curlOffset(p * 1.4, t);
+      return p + c * turbAmp * (1.0 + 0.35 * uEnergy);
+    } else if (layer < 1.5) {
+      float n = noise3(p * 4.0 + vec3(0.0, t * 0.8, t * 0.5)) - 0.5;
+      return p * (1.0 + n * turbAmp * 0.6) + vec3(0.0, n * turbAmp * 0.3, 0.0);
+    } else if (layer < 2.5) {
+      float h = clamp((p.y - 0.62) * 2.5, 0.0, 1.0);
+      vec3 c = curlOffset(p * 1.9, t * 1.35);
+      return p + c * turbAmp * (0.4 + 1.2 * h);
+    } else {
+      float c = cos(t), s = sin(t);
+      vec3 q = vec3(p.x * c - p.z * s, p.y, p.x * s + p.z * c);
+      vec3 curl = curlOffset(q * 2.2, t * 0.8);
+      return q + curl * turbAmp * (0.25 + 0.3 * uEnergy);
+    }
+  }
+
+  void main() {
+    float tSeg = aCorner.x;
+    vec3 p0 = displace(aP0, aMeta.y, aMeta.z, aMeta.x, aProps.w);
+    vec3 p1 = displace(aP1, aMeta.y, aMeta.z, aMeta.x, aProps.w);
+
+    vec3 rp0 = uRot * p0;
+    vec3 rp1 = uRot * p1;
+
+    float camDist = 3.1;
+    float persp0 = camDist / (camDist - rp0.z);
+    float persp1 = camDist / (camDist - rp1.z);
+
+    vec2 s0 = rp0.xy * persp0;
+    vec2 s1 = rp1.xy * persp1;
+
+    vec2 dir = s1 - s0;
+    float len = length(dir);
+    vec2 tangent = len > 1e-5 ? dir / len : vec2(1.0, 0.0);
+    vec2 normal = vec2(-tangent.y, tangent.x);
+
+    vec2 pos2D = mix(s0, s1, tSeg) + tangent * (tSeg - 0.5) * 0.0028;
+    float w = aProps.x * (0.5 * (persp0 + persp1));
+    pos2D += normal * aCorner.y * w;
+
+    float aspect = uRes.x / max(uRes.y, 1.0);
+    vec2 uvPos = uOrbCenter + pos2D * vec2(uOrbScale / aspect, uOrbScale);
+    gl_Position = vec4(uvPos * 2.0 - 1.0, 0.0, 1.0);
+
+    float zMid = mix(rp0.z, rp1.z, tSeg);
+    float depthFade = mix(0.58, 1.15, clamp(zMid * 0.7 + 0.5, 0.0, 1.0));
+
+    vLocal = aCorner;
+    vIntensity = aProps.y * depthFade * (0.85 + 0.28 * uEnergy);
+    vTemp = aProps.z;
+    vPhase = aMeta.x;
+    vLayer = aProps.w;
+    vU = aMeta.w + tSeg * 0.04;
+  }`;
+
+  const FS_RIBBON = `#version 300 es
+  precision highp float;
+  in vec2 vLocal;
+  in float vIntensity;
+  in float vTemp;
+  in float vPhase;
+  in float vLayer;
+  in float vU;
+
+  uniform float uTime;
+  out vec4 fragColor;
+
+  void main() {
+    float d = abs(vLocal.y);
+    float core = exp(-d * d * 11.5);
+    float halo = exp(-d * d * 2.6) * 0.06;
+    float flicker = 0.65 + 0.35 * sin(vU * 46.0 + vPhase * 7.0 - uTime * 2.4);
+    float knot = 0.55 + 0.45 * sin(vU * 19.0 + vPhase * 11.0 - uTime * 1.5);
+    float profile = (core + halo) * flicker * knot;
+
+    vec3 deepOrange = vec3(0.78, 0.13, 0.004);
+    vec3 warmGold   = vec3(0.92, 0.38, 0.022);
+    vec3 hotCore    = vec3(1.14, 0.68, 0.19);
+
+    vec3 col = mix(deepOrange, warmGold, clamp(vTemp + core * 0.45, 0.0, 1.0));
+    col = mix(col, hotCore, clamp(core * (0.35 + 0.65 * vTemp), 0.0, 1.0));
+    fragColor = vec4(col * profile * vIntensity, 1.0);
+  }`;
+
+  const VS_SPARK = `#version 300 es
+  precision highp float;
+  in vec2 aCorner;
+  in vec3 aPos;
+  in vec3 aAxis;
+  in vec4 aParams;
+  in vec2 aColor;
+
+  uniform vec2 uRes;
+  uniform float uTime;
+  uniform float uEnergy;
+  uniform mat3 uRot;
+  uniform vec2 uOrbCenter;
+  uniform float uOrbScale;
+
+  out vec2 vCorner;
+  out float vIntensity;
+  out float vTemp;
+
+  void main() {
+    float t = fract(aParams.w + uTime * aParams.x * (0.75 + 0.42 * uEnergy));
+    vec3 p;
+    vec3 vel;
+    float flowFade = 1.0;
+
+    if (aAxis.x < -0.5) {
+      float coreT = fract(aParams.w + uTime * aParams.x * (0.55 + 0.30 * uEnergy));
+      float rise = mix(-0.30, 0.30, coreT);
+      float crossSection = sqrt(max(0.30 * 0.30 - rise * rise, 0.0)) / 0.30;
+      vec2 lane = normalize(aPos.xz + vec2(1e-4, 0.0));
+      float laneRadius = min(length(aPos.xz), 0.28) * crossSection;
+      float angularSpeed = 0.42 + aParams.x * 0.85;
+      float angle = atan(lane.y, lane.x) + uTime * angularSpeed;
+      float flowRate = aParams.x * (0.55 + 0.30 * uEnergy);
+      p = vec3(cos(angle) * laneRadius, rise, sin(angle) * laneRadius);
+      vel = vec3(
+        -sin(angle) * laneRadius * angularSpeed,
+        0.60 * flowRate,
+        cos(angle) * laneRadius * angularSpeed
+      );
+      flowFade = sin(coreT * 3.14159265);
+    } else {
+      float a = mix(-1.48, 1.56, t);
+      float r = aAxis.x < 0.5 ? aPos.y : mix(0.68, 0.94, t);
+      float z = aAxis.x < 0.5 ? aPos.z * cos(a * 0.5) : aPos.y;
+      p = vec3(cos(a) * r, sin(a) * r, z);
+      vel = vec3(-sin(a) * r, cos(a) * r, 0.0) * (3.04 * aParams.x);
+      flowFade = sin(t * 3.14159265);
+    }
+
+    vec3 rp = uRot * p;
+    vec3 rvel = uRot * vel;
+
+    float camDist = 3.1;
+    float persp = camDist / (camDist - rp.z);
+    vec2 sPos = rp.xy * persp;
+    vec2 sVel = vec2(rvel.x, abs(rvel.y)) * persp;
+
+    float vLen = length(sVel);
+    vec2 dir = vLen > 1e-5 ? sVel / vLen : vec2(0.0, 1.0);
+    vec2 nrm = vec2(-dir.y, dir.x);
+
+    float twinkle = 0.55 + 0.45 * sin(uTime * (2.5 + aParams.x * 16.0) + aParams.w * 43.7);
+    float streak = aParams.z * (0.65 + 0.85 * clamp(vLen * 1.4, 0.0, 1.6)) * persp;
+    float thick = aParams.y * persp;
+
+    vec2 finalPos = sPos + dir * (aCorner.x * streak) + nrm * (aCorner.y * thick);
+    float aspect = uRes.x / max(uRes.y, 1.0);
+    vec2 uvPos = uOrbCenter + finalPos * vec2(uOrbScale / aspect, uOrbScale);
+    gl_Position = vec4(uvPos * 2.0 - 1.0, 0.0, 1.0);
+
+    float depthFade = mix(0.42, 1.10, clamp(rp.z * 0.7 + 0.5, 0.0, 1.0));
+    vCorner = aCorner;
+    vIntensity = aColor.x * flowFade * (0.45 + 0.70 * twinkle) * depthFade * (0.72 + 0.28 * uEnergy);
+    vTemp = aColor.y;
+  }`;
+
+  const FS_SPARK = `#version 300 es
+  precision highp float;
+  in vec2 vCorner;
+  in float vIntensity;
+  in float vTemp;
+  out vec4 fragColor;
+
+  void main() {
+    float r2 = dot(vCorner, vCorner);
+    if (r2 > 1.0) discard;
+    float g = exp(-r2 * 4.6) * (1.0 - r2);
+    vec3 c0 = vec3(0.95, 0.24, 0.006);
+    vec3 c1 = vec3(1.45, 0.82, 0.22);
+    vec3 col = mix(c0, c1, clamp(vTemp + g * 0.35, 0.0, 1.0));
+    fragColor = vec4(col * g * vIntensity, 1.0);
+  }`;
+
+  const FS_BLUR = `#version 300 es
+  precision highp float;
+  in vec2 vUv;
+  out vec4 fragColor;
+  uniform sampler2D uTex;
+  uniform vec2 uTexel;
+  uniform float uOffset;
+
+  void main() {
+    vec2 o = uTexel * uOffset;
+    vec4 s = texture(uTex, vUv) * 0.20;
+    s += texture(uTex, vUv + vec2( o.x,  o.y)) * 0.14;
+    s += texture(uTex, vUv + vec2(-o.x,  o.y)) * 0.14;
+    s += texture(uTex, vUv + vec2( o.x, -o.y)) * 0.14;
+    s += texture(uTex, vUv + vec2(-o.x, -o.y)) * 0.14;
+    s += texture(uTex, vUv + vec2( o.x * 1.8, 0.0)) * 0.06;
+    s += texture(uTex, vUv + vec2(-o.x * 1.8, 0.0)) * 0.06;
+    s += texture(uTex, vUv + vec2(0.0,  o.y * 1.8)) * 0.06;
+    s += texture(uTex, vUv + vec2(0.0, -o.y * 1.8)) * 0.06;
+    fragColor = s;
+  }`;
+
+  const FS_COMPOSITE = `#version 300 es
+  precision highp float;
+  in vec2 vUv;
+  out vec4 fragColor;
+
+  uniform sampler2D uBg;
+  uniform sampler2D uSharp;
+  uniform sampler2D uBloom1;
+  uniform sampler2D uBloom2;
+  uniform sampler2D uBloom3;
+  uniform sampler2D uBloom4;
+  uniform vec2 uRes;
+  uniform vec2 uOrbCenter;
+  uniform float uOrbScale;
+  uniform float uTime;
+
+  vec3 aces(vec3 x) {
+    const float a = 2.51;
+    const float b = 0.03;
+    const float c = 2.43;
+    const float d = 0.59;
+    const float e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+  }
+
+  void main() {
+    vec3 bg = texture(uBg, vUv).rgb;
+    vec2 toEdge = vUv - uOrbCenter;
+    float edgeDist = max(length(toEdge), 1e-4);
+    vec2 caShift = toEdge * pow(edgeDist, 1.5) * 0.011;
+
+    float rSharp = texture(uSharp, vUv - caShift * 0.6).r;
+    float gSharp = texture(uSharp, vUv).g;
+    float bSharp = texture(uSharp, vUv + caShift * 1.4).b;
+    vec3 sharp = vec3(rSharp, gSharp, bSharp);
+
+    vec3 bloom = texture(uBloom1, vUv).rgb * 0.34
+               + texture(uBloom2, vUv).rgb * 0.16
+               + texture(uBloom3, vUv).rgb * 0.05;
+    float aspect = uRes.x / max(uRes.y, 1.0);
+    float orbRadius = length((vUv - uOrbCenter) * vec2(aspect, 1.0)) / max(uOrbScale, 1e-4);
+    bloom *= 1.0 - smoothstep(0.52, 0.90, orbRadius);
+
+    float scan = 0.965 + 0.035 * sin(vUv.y * uRes.y * 1.3 + uTime * 3.0);
+    vec3 holo = (sharp * 0.72 + bloom * 0.28) * scan;
+    float luma = dot(holo, vec3(0.2126, 0.7152, 0.0722));
+    float satBoost = 1.14 + 0.38 * smoothstep(0.16, 0.42, edgeDist);
+    holo = max(vec3(0.0), mix(vec3(luma), holo, satBoost));
+    vec3 hdr = bg + holo;
+
+    vec3 mapped = aces(hdr * 0.58);
+    mapped = pow(max(mapped, vec3(1e-5)), vec3(1.0 / 2.2));
+    float grain = fract(sin(dot(vUv * uRes, vec2(12.9898, 78.233)) + uTime) * 43758.5453);
+    mapped += (grain - 0.5) * 0.008;
+
+    fragColor = vec4(mapped, 1.0);
+  }`;
+
+  const progBackdrop  = createProgram(VS_QUAD, FS_BACKDROP);
+  const progVolume    = createProgram(VS_VOLUME, FS_VOLUME);
+  const progRibbon    = createProgram(VS_RIBBON, FS_RIBBON);
+  const progSpark     = createProgram(VS_SPARK, FS_SPARK);
+  const progBlur      = createProgram(VS_QUAD, FS_BLUR);
+  const progComposite = createProgram(VS_QUAD, FS_COMPOSITE);
+
+  const uBackdrop = getUniforms(progBackdrop, ['uRes', 'uTime', 'uSceneMix', 'uEnergy', 'uOrbCenter', 'uOrbScale']);
+  const uVolume   = getUniforms(progVolume,   ['uRes', 'uTime', 'uEnergy', 'uRot', 'uOrbCenter', 'uOrbScale']);
+  const uRibbon   = getUniforms(progRibbon,   ['uRes', 'uTime', 'uEnergy', 'uRot', 'uOrbCenter', 'uOrbScale']);
+  const uSpark    = getUniforms(progSpark,    ['uRes', 'uTime', 'uEnergy', 'uRot', 'uOrbCenter', 'uOrbScale']);
+  const uBlur     = getUniforms(progBlur,     ['uTex', 'uTexel', 'uOffset']);
+  const uComp     = getUniforms(progComposite,['uBg', 'uSharp', 'uBloom1', 'uBloom2', 'uBloom3', 'uBloom4', 'uRes', 'uOrbCenter', 'uOrbScale', 'uTime']);
+
+  let seed = 133742;
+  function rand() {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  }
+  function randRange(a, b) { return a + (b - a) * rand(); }
+  function rotVec(v, rx, ry, rz) {
+    let [x, y, z] = v;
+    let cy = Math.cos(rx), sy = Math.sin(rx);
+    [y, z] = [y * cy - z * sy, y * sy + z * cy];
+    let cx = Math.cos(ry), sx = Math.sin(ry);
+    [x, z] = [x * cx + z * sx, -x * sx + z * cx];
+    let cz = Math.cos(rz), sz = Math.sin(rz);
+    [x, y] = [x * cz - y * sz, x * sz + y * cz];
+    return [x, y, z];
+  }
+
+  const segments = [];
+  function addPolyline(pts, halfW, intensity, temp, layer, turb, speed) {
+    const phase = randRange(0, 6.28318);
+    const n = pts.length - 1;
+    for (let i = 0; i < n; i++) {
+      segments.push({ p0: pts[i], p1: pts[i + 1], halfW, intensity, temp, layer, phase, turb, speed, u: i / Math.max(n, 1) });
+    }
+  }
+  function sampleArc(radius, a0, a1, steps, rx, ry, rz, radialJitter = 0, zJitter = 0) {
+    const pts = [];
+    const jFreq = randRange(2.5, 6.5);
+    const jPhase = randRange(0, 6.28);
+    for (let i = 0; i <= steps; i++) {
+      const a = a0 + (a1 - a0) * (i / steps);
+      const r = radius + Math.sin(a * jFreq + jPhase) * radialJitter;
+      const z = Math.cos(a * (jFreq * 0.7) + jPhase) * zJitter;
+      pts.push(rotVec([Math.cos(a) * r, Math.sin(a) * r, z], rx, ry, rz));
+    }
+    return pts;
+  }
+
+  for (let i = 0; i < 30; i++) {
+    const r = randRange(0.645, 0.70);
+    const aStart = randRange(0, Math.PI * 2);
+    const arcLen = randRange(Math.PI * 0.55, Math.PI * 1.95);
+    const pts2 = sampleArc(r, aStart, aStart + arcLen, 42, randRange(0, Math.PI), randRange(0, Math.PI), randRange(0, Math.PI), randRange(0.005, 0.024), randRange(0.004, 0.02));
+    addPolyline(pts2, randRange(0.0045, 0.012), randRange(0.28, 0.72), randRange(0.15, 0.85), 0, randRange(0.014, 0.036), randRange(0.45, 1.15));
+  }
+
+  for (let i = 0; i < 8; i++) {
+    const aStart = randRange(0, Math.PI * 2);
+    const pts = sampleArc(randRange(0.665, 0.695), aStart, aStart + randRange(2.4, 5.8), 48, randRange(-0.42, 0.42), randRange(-0.42, 0.42), randRange(0, Math.PI * 2), 0.016, 0.01);
+    addPolyline(pts, randRange(0.006, 0.013), randRange(0.42, 0.82), randRange(0.35, 0.92), 0, 0.026, 0.85);
+  }
+
+  const finTiltX = 0.14, finTiltY = -0.34, finTiltZ = 0.05;
+  const finCount = 34, finA0 = 1.78, finA1 = 4.64;
+  for (let i = 0; i < finCount; i++) {
+    const baseA = finA0 + (finA1 - finA0) * (i / (finCount - 1));
+    const sectorWidth = (finA1 - finA0) / finCount * 0.72;
+    for (let k = 0; k < 5; k++) {
+      const a = baseA + (k / 4 - 0.5) * sectorWidth;
+      const rIn = randRange(0.70, 0.75);
+      const rOut = randRange(0.92, 1.03);
+      const pts = [];
+      for (let s = 0; s <= 6; s++) {
+        const t = s / 6;
+        const r = rIn + (rOut - rIn) * t;
+        const curve = a + Math.sin(t * 2.5 + i) * 0.012;
+        pts.push(rotVec([Math.cos(curve) * r, Math.sin(curve) * r, (t - 0.5) * 0.03], finTiltX, finTiltY, finTiltZ));
+      }
+      const isEdge = (k === 0 || k === 4);
+      addPolyline(pts, isEdge ? 0.008 : 0.0055, isEdge ? randRange(0.55, 0.88) : randRange(0.32, 0.62), isEdge ? randRange(0.45, 0.85) : randRange(0.18, 0.55), 1, 0.016, 0.7);
+    }
+  }
+
+  for (const cr of [0.73, 0.84, 0.95, 1.02]) {
+    for (let seg = 0; seg < 6; seg++) {
+      const aStart = finA0 + seg * ((finA1 - finA0) / 6) + randRange(0.02, 0.08);
+      const pts = sampleArc(cr, aStart, aStart + randRange(0.25, 0.44), 20, finTiltX, finTiltY, finTiltZ, 0.008, 0.008);
+      addPolyline(pts, 0.0065, randRange(0.48, 0.82), randRange(0.35, 0.85), 1, 0.012, 0.65);
+    }
+  }
+
+  for (let i = 0; i < 4; i++) {
+    const pts = sampleArc(1.04 + i * 0.018, 3.65, 4.78, 38, 0.12, -0.28, 0.0, 0.012, 0.015);
+    addPolyline(pts, 0.0075 - i * 0.001, 0.72 - i * 0.14, 0.55, 1, 0.018, 0.75);
+  }
+
+  for (let i = 0; i < 12; i++) {
+    const pts = [];
+    const baseAngle = randRange(1.52, 1.84);
+    const height = randRange(0.24, 0.39);
+    const curlLeft = randRange(0.18, 0.38);
+    const zOff = randRange(-0.12, 0.12);
+    for (let s = 0; s <= 16; s++) {
+      const t = s / 16;
+      const ang = baseAngle + Math.pow(t, 1.35) * curlLeft;
+      const r = 0.66 + height * t;
+      pts.push([Math.cos(ang) * r, Math.sin(ang) * r, zOff + Math.sin(t * 3.14) * 0.05]);
+    }
+    addPolyline(pts, randRange(0.0055, 0.011), randRange(0.55, 0.95), randRange(0.35, 0.9), 2, 0.025, 1.15);
+  }
+
+  for (let i = 0; i < 21; i++) {
+    const radius = randRange(0.07, 0.25);
+    const phase = randRange(0, Math.PI * 2);
+    const turns = randRange(0.45, 1.5);
+    const pts = [];
+    for (let step = 0; step <= 64; step++) {
+      const t = step / 64;
+      const rise = -0.28 + 0.56 * t;
+      const crossSection = Math.sqrt(0.30 * 0.30 - rise * rise) / 0.30;
+      const angle = phase + t * turns * Math.PI * 2;
+      const pathRadius = radius * crossSection;
+      pts.push([Math.cos(angle) * pathRadius, rise, Math.sin(angle) * pathRadius]);
+    }
+    addPolyline(pts, randRange(0.0025, 0.0045), randRange(0.24, 0.52), randRange(0.48, 0.92), 3, 0.0025, randRange(0.22, 0.42));
+  }
+
+  const SEG_COUNT = segments.length;
+  const quadVerts = new Float32Array([0, -1, 1, -1, 1, 1, 0, -1, 1, 1, 0, 1]);
+  const aP0 = new Float32Array(SEG_COUNT * 3);
+  const aP1 = new Float32Array(SEG_COUNT * 3);
+  const aProps = new Float32Array(SEG_COUNT * 4);
+  const aMeta = new Float32Array(SEG_COUNT * 4);
+
+  for (let i = 0; i < SEG_COUNT; i++) {
+    const s = segments[i];
+    aP0.set(s.p0, i * 3);
+    aP1.set(s.p1, i * 3);
+    aProps[i * 4] = s.halfW; aProps[i * 4 + 1] = s.intensity; aProps[i * 4 + 2] = s.temp; aProps[i * 4 + 3] = s.layer;
+    aMeta[i * 4] = s.phase; aMeta[i * 4 + 1] = s.turb; aMeta[i * 4 + 2] = s.speed; aMeta[i * 4 + 3] = s.u;
+  }
+
+  function bindAttr(loc, data, size, divisor) {
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    if (loc >= 0) {
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
+      if (divisor > 0) gl.vertexAttribDivisor(loc, divisor);
+    }
+  }
+
+  const vaoRibbon = gl.createVertexArray();
+  gl.bindVertexArray(vaoRibbon);
+  bindAttr(gl.getAttribLocation(progRibbon, 'aCorner'), quadVerts, 2, 0);
+  bindAttr(gl.getAttribLocation(progRibbon, 'aP0'), aP0, 3, 1);
+  bindAttr(gl.getAttribLocation(progRibbon, 'aP1'), aP1, 3, 1);
+  bindAttr(gl.getAttribLocation(progRibbon, 'aProps'), aProps, 4, 1);
+  bindAttr(gl.getAttribLocation(progRibbon, 'aMeta'), aMeta, 4, 1);
+  gl.bindVertexArray(null);
+
+  const SPARK_COUNT = 4300;
+  const sparkCorner = new Float32Array([-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1]);
+  const sPos = new Float32Array(SPARK_COUNT * 3);
+  const sAxis = new Float32Array(SPARK_COUNT * 3);
+  const sParams = new Float32Array(SPARK_COUNT * 4);
+  const sColor = new Float32Array(SPARK_COUNT * 2);
+
+  for (let i = 0; i < SPARK_COUNT; i++) {
+    const zone = rand();
+    let p, axis, speed, size, streak, intens, temp;
+    if (zone < 0.35) {
+      const radius = Math.pow(rand(), 1.85) * 0.31;
+      const theta = randRange(0, Math.PI * 2);
+      const phi = Math.acos(2 * rand() - 1);
+      p = [
+        radius * Math.sin(phi) * Math.cos(theta),
+        radius * Math.sin(phi) * Math.sin(theta) * 0.86,
+        radius * Math.cos(phi)
+      ];
+      axis = [-1.0, 0.0, 0.0];
+      speed = randRange(0.12, 0.24);
+      size = randRange(0.0035, 0.006);
+      streak = randRange(0.003, 0.008);
+      intens = randRange(0.42, 0.88);
+      temp = randRange(0.45, 0.95);
+    } else if (zone < 0.84) {
+      p = [0.0, randRange(0.665, 0.805), randRange(-0.10, 0.10)];
+      axis = [0.0, 0.0, 0.0];
+      speed = randRange(0.06, 0.12);
+      size = randRange(0.0023, 0.0058); streak = randRange(0.010, 0.028); intens = randRange(0.38, 0.96); temp = randRange(0.14, 0.80);
+    } else {
+      p = [0.0, 0.0, 0.0];
+      axis = [2.0, randRange(-0.08, 0.08), 0.0];
+      speed = randRange(0.07, 0.13);
+      size = randRange(0.0024, 0.0060); streak = randRange(0.009, 0.024); intens = randRange(0.40, 0.92); temp = randRange(0.28, 0.84);
+    }
+    sPos.set(p, i * 3);
+    sAxis.set(axis, i * 3);
+    sParams[i * 4] = speed; sParams[i * 4 + 1] = size; sParams[i * 4 + 2] = streak; sParams[i * 4 + 3] = rand();
+    sColor[i * 2] = intens; sColor[i * 2 + 1] = temp;
+  }
+
+  const vaoSpark = gl.createVertexArray();
+  gl.bindVertexArray(vaoSpark);
+  bindAttr(gl.getAttribLocation(progSpark, 'aCorner'), sparkCorner, 2, 0);
+  bindAttr(gl.getAttribLocation(progSpark, 'aPos'), sPos, 3, 1);
+  bindAttr(gl.getAttribLocation(progSpark, 'aAxis'), sAxis, 3, 1);
+  bindAttr(gl.getAttribLocation(progSpark, 'aParams'), sParams, 4, 1);
+  bindAttr(gl.getAttribLocation(progSpark, 'aColor'), sColor, 2, 1);
+  gl.bindVertexArray(null);
+
+  const vaoEmpty = gl.createVertexArray();
+
+  let fbos = {};
+  let rtWidth = 0, rtHeight = 0;
+
+  function makeRT(w, h, tryFloat) {
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    if (tryFloat) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+    else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+
+    const fb = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    if (tryFloat && gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return { fb, tex, w, h };
+  }
+
+  function resizeTargets() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cw = canvas.clientWidth || 640;
+    const ch = canvas.clientHeight || 410;
+    const w = Math.max(2, Math.floor(cw * dpr));
+    const h = Math.max(2, Math.floor(ch * dpr));
+    if (w === rtWidth && h === rtHeight) return;
+    rtWidth = w; rtHeight = h;
+    canvas.width = w; canvas.height = h;
+    for (const k of Object.keys(fbos)) {
+      gl.deleteFramebuffer(fbos[k].fb);
+      gl.deleteTexture(fbos[k].tex);
+    }
+    fbos = {
+      bg:    makeRT(w, h, useFloatFBO),
+      sharp: makeRT(w, h, useFloatFBO),
+      b1a: makeRT(Math.max(2, w >> 1), Math.max(2, h >> 1), useFloatFBO),
+      b1b: makeRT(Math.max(2, w >> 1), Math.max(2, h >> 1), useFloatFBO),
+      b2a: makeRT(Math.max(2, w >> 2), Math.max(2, h >> 2), useFloatFBO),
+      b2b: makeRT(Math.max(2, w >> 2), Math.max(2, h >> 2), useFloatFBO),
+      b3a: makeRT(Math.max(2, w >> 3), Math.max(2, h >> 3), useFloatFBO),
+      b3b: makeRT(Math.max(2, w >> 3), Math.max(2, h >> 3), useFloatFBO),
+      b4a: makeRT(Math.max(2, w >> 4), Math.max(2, h >> 4), useFloatFBO),
+      b4b: makeRT(Math.max(2, w >> 4), Math.max(2, h >> 4), useFloatFBO),
+    };
+  }
+
+  new ResizeObserver(resizeTargets).observe(canvas);
+  resizeTargets();
+
+  const state = {
+    zoom: 1, targetZoom: 1,
+    sceneOn: false, sceneMix: 0,
+    pulseOn: false, paused: false,
+    simTime: 0, energy: 0.25, voicePulse: 0
+  };
+
+  canvas.addEventListener('dblclick', () => {
+    state.targetZoom = 1;
+  });
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    state.targetZoom = Math.max(0.65, Math.min(1.85, state.targetZoom - e.deltaY * 0.0009));
+  }, { passive: false });
+
+  function buildRotMat3(rx, ry, rz) {
+    const cx = Math.cos(rx), sx = Math.sin(rx);
+    const cy = Math.cos(ry), sy = Math.sin(ry);
+    const cz = Math.cos(rz), sz = Math.sin(rz);
+    return new Float32Array([
+      cy * cz, cy * sz, -sy,
+      sx * sy * cz - cx * sz, sx * sy * sz + cx * cz, sx * cy,
+      cx * sy * cz + sx * sz, cx * sy * sz - sx * cz, cx * cy
+    ]);
+  }
+
+  function blurPass(srcTex, dstRT, offset) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, dstRT.fb);
+    gl.viewport(0, 0, dstRT.w, dstRT.h);
+    gl.useProgram(progBlur);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, srcTex);
+    gl.uniform1i(uBlur.uTex, 0);
+    gl.uniform2f(uBlur.uTexel, 1.0 / dstRT.w, 1.0 / dstRT.h);
+    gl.uniform1f(uBlur.uOffset, offset);
+    gl.bindVertexArray(vaoEmpty);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  let lastNow = performance.now();
+  function frame(now) {
+    requestAnimationFrame(frame);
+    const dt = Math.min(0.05, (now - lastNow) * 0.001);
+    lastNow = now;
+    if (!state.paused) state.simTime += dt;
+
+    state.zoom += (state.targetZoom - state.zoom) * 0.12;
+    state.sceneMix += ((state.sceneOn ? 1.0 : 0.0) - state.sceneMix) * 0.08;
+
+    let targetEnergy = 0.22 + 0.06 * Math.sin(state.simTime * 1.4);
+    if (state.pulseOn) {
+      targetEnergy += Math.max(0, Math.sin(state.simTime * 7.2) * 0.5 + Math.sin(state.simTime * 13.5) * 0.35 + 0.35) * 0.65;
+    }
+    state.energy += (targetEnergy - state.energy) * 0.16;
+
+    const listeningWobble = window.jarvisIsListening ? 1 : 0;
+    const wobbleAmount = 0.055 + listeningWobble * 0.12;
+    const rotMat = buildRotMat3(
+      Math.cos(state.simTime * 2.1) * wobbleAmount,
+      Math.sin(state.simTime * 2.6) * wobbleAmount * 1.35,
+      Math.sin(state.simTime * 1.7) * wobbleAmount * 0.45
+    );
+    const orbCenterX = 0.525 + Math.sin(state.simTime * 2.1) * (0.004 + listeningWobble * 0.008);
+    const orbCenterY = 0.525 + Math.sin(state.simTime * 0.9) * 0.004
+      + Math.cos(state.simTime * 2.6) * (0.004 + listeningWobble * 0.008);
+    const voiceTarget = Math.max(window.jarvisVoiceLevel, window.jarvisVoiceKick);
+    const pulseEase = voiceTarget > state.voicePulse ? 0.34 : Math.min(1, dt * 5.5);
+    state.voicePulse += (voiceTarget - state.voicePulse) * pulseEase;
+    window.jarvisVoiceKick *= Math.exp(-dt * 3.5);
+    const orbScale = 0.355 * state.zoom * (1 + state.voicePulse * 0.14);
+
+    gl.disable(gl.BLEND);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbos.bg.fb);
+    gl.viewport(0, 0, rtWidth, rtHeight);
+    gl.useProgram(progBackdrop);
+    gl.uniform2f(uBackdrop.uRes, rtWidth, rtHeight);
+    gl.uniform1f(uBackdrop.uTime, state.simTime);
+    gl.uniform1f(uBackdrop.uSceneMix, state.sceneMix);
+    gl.uniform1f(uBackdrop.uEnergy, state.energy);
+    gl.uniform2f(uBackdrop.uOrbCenter, orbCenterX, orbCenterY);
+    gl.uniform1f(uBackdrop.uOrbScale, orbScale);
+    gl.bindVertexArray(vaoEmpty);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbos.sharp.fb);
+    gl.viewport(0, 0, rtWidth, rtHeight);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE);
+
+    gl.useProgram(progVolume);
+    gl.uniform2f(uVolume.uRes, rtWidth, rtHeight);
+    gl.uniform1f(uVolume.uTime, state.simTime);
+    gl.uniform1f(uVolume.uEnergy, state.energy);
+    gl.uniformMatrix3fv(uVolume.uRot, false, rotMat);
+    gl.uniform2f(uVolume.uOrbCenter, orbCenterX, orbCenterY);
+    gl.uniform1f(uVolume.uOrbScale, orbScale);
+    gl.bindVertexArray(vaoEmpty);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    gl.useProgram(progRibbon);
+    gl.uniform2f(uRibbon.uRes, rtWidth, rtHeight);
+    gl.uniform1f(uRibbon.uTime, state.simTime);
+    gl.uniform1f(uRibbon.uEnergy, state.energy);
+    gl.uniformMatrix3fv(uRibbon.uRot, false, rotMat);
+    gl.uniform2f(uRibbon.uOrbCenter, orbCenterX, orbCenterY);
+    gl.uniform1f(uRibbon.uOrbScale, orbScale);
+    gl.bindVertexArray(vaoRibbon);
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, SEG_COUNT);
+
+    gl.useProgram(progSpark);
+    gl.uniform2f(uSpark.uRes, rtWidth, rtHeight);
+    gl.uniform1f(uSpark.uTime, state.simTime);
+    gl.uniform1f(uSpark.uEnergy, state.energy);
+    gl.uniformMatrix3fv(uSpark.uRot, false, rotMat);
+    gl.uniform2f(uSpark.uOrbCenter, orbCenterX, orbCenterY);
+    gl.uniform1f(uSpark.uOrbScale, orbScale);
+    gl.bindVertexArray(vaoSpark);
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, SPARK_COUNT);
+    gl.disable(gl.BLEND);
+
+    blurPass(fbos.sharp.tex, fbos.b1a, 1.0); blurPass(fbos.b1a.tex, fbos.b1b, 1.6);
+    blurPass(fbos.b1b.tex, fbos.b2a, 1.5);   blurPass(fbos.b2a.tex, fbos.b2b, 2.2);
+    blurPass(fbos.b2b.tex, fbos.b3a, 2.0);   blurPass(fbos.b3a.tex, fbos.b3b, 2.8);
+    blurPass(fbos.b3b.tex, fbos.b4a, 2.4);   blurPass(fbos.b4a.tex, fbos.b4b, 3.4);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, rtWidth, rtHeight);
+    gl.useProgram(progComposite);
+    const texList = [fbos.bg.tex, fbos.sharp.tex, fbos.b1b.tex, fbos.b2b.tex, fbos.b3b.tex, fbos.b4b.tex];
+    const uList = [uComp.uBg, uComp.uSharp, uComp.uBloom1, uComp.uBloom2, uComp.uBloom3, uComp.uBloom4];
+    for (let i = 0; i < texList.length; i++) {
+      gl.activeTexture(gl.TEXTURE0 + i);
+      gl.bindTexture(gl.TEXTURE_2D, texList[i]);
+      gl.uniform1i(uList[i], i);
+    }
+    gl.uniform2f(uComp.uRes, rtWidth, rtHeight);
+    gl.uniform2f(uComp.uOrbCenter, orbCenterX, orbCenterY);
+    gl.uniform1f(uComp.uOrbScale, orbScale);
+    gl.uniform1f(uComp.uTime, state.simTime);
+    gl.bindVertexArray(vaoEmpty);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
