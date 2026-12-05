@@ -10,72 +10,63 @@ import re
 import numpy as np
 import eel
 from dotenv import load_dotenv
-from google import genai
-from google.genai import types
+from groq import Groq
 
-# Set the word JARVIS should not say aloud.
-# Example: REFUSE_TO_SAY = "example"
 REFUSE_TO_SAY = ""
 
 script_dir = os.path.dirname(os.path.abspath(__file__))
-load_dotenv(dotenv_path=os.path.join(script_dir, ".env"))
+load_dotenv(dotenv_path=os.path.join(script_dir, ".env"), override=True)
 
-# Edge TTS uses a stock neural voice. The default is a calm British male voice;
-# choose hi-IN-MadhurNeural in .env for Hindi-first speech.
 TTS_VOICE = os.getenv("JARVIS_TTS_VOICE", "en-GB-RyanNeural")
 TTS_RATE = os.getenv("JARVIS_TTS_RATE", "-5%")
 TTS_PITCH = os.getenv("JARVIS_TTS_PITCH", "-2Hz")
 MIC_DEVICE_INDEX = os.getenv("JARVIS_MIC_DEVICE_INDEX")
-GEMINI_MODEL = os.getenv("JARVIS_GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
-DEFAULT_FALLBACK_MODELS = ["gemini-4-hydrogen", "gemini-3.8-flash"]
-_raw_fallbacks = os.getenv("JARVIS_GEMINI_FALLBACK_MODELS")
+
+GROQ_MODEL = os.getenv("JARVIS_GROQ_MODEL", "llama-3.1-8b-instant").strip() or "llama-3.1-8b-instant"
+DEFAULT_FALLBACK_MODELS = [
+    "llama-3.1-8b-instant",
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
+    "meta-llama/llama-4-scout-17b-16e-instruct",
+    "qwen/qwen3-32b",
+]
+_raw_fallbacks = os.getenv("JARVIS_GROQ_FALLBACK_MODELS")
 if _raw_fallbacks is not None:
     _fallback_models = [m.strip() for m in _raw_fallbacks.split(",") if m.strip()]
 else:
     _fallback_models = list(DEFAULT_FALLBACK_MODELS)
 
-GEMINI_MODELS = []
-for _model_name in [GEMINI_MODEL, *_fallback_models]:
-    if _model_name and _model_name not in GEMINI_MODELS:
-        GEMINI_MODELS.append(_model_name)
+GROQ_MODELS = []
+for _model_name in [GROQ_MODEL, *_fallback_models]:
+    if _model_name and _model_name not in GROQ_MODELS:
+        GROQ_MODELS.append(_model_name)
 
 # =====================================================================
-# 1. GEMINI API KEY CONFIGURATION
+# 1. GROQ API KEY CONFIGURATION
 # =====================================================================
-API_KEYS = [
-    os.getenv(f"GEMINI_API_KEY_{index}")
-    for index in range(1, 11)
-]
-
-if not any(API_KEYS):
-    single_key = os.getenv("GEMINI_API_KEY")
-    API_KEYS = [single_key] if single_key else []
-single_key = os.getenv("GEMINI_API_KEY")
+API_KEYS = [os.getenv(f"GROQ_API_KEY_{index}") for index in range(1, 11)]
+single_key = os.getenv("GROQ_API_KEY")
 if single_key and single_key not in API_KEYS:
-    API_KEYS.append(single_key)
+    API_KEYS.insert(0, single_key)
 
 CONFIGURED_KEYS = [key.strip() for key in API_KEYS if key and key.strip()]
-ACTIVE_KEYS = [
-    key for key in CONFIGURED_KEYS
-    if key.startswith("AIza") or key.lower().startswith("aq.")
-]
+ACTIVE_KEYS = [key for key in CONFIGURED_KEYS if key.startswith("gsk_")]
 
 API_KEY_SETUP_MESSAGE = (
-    "Gemini is not configured. Add a valid Gemini API key to the .env file "
-    "beside JARVIS.py as GEMINI_API_KEY_1=your_key. Create the key in Google AI Studio."
+    "Groq is not configured. Add a valid Groq API key to the .env file "
+    "beside JARVIS.py as GROQ_API_KEY=gsk_your_key."
 )
 if CONFIGURED_KEYS and not ACTIVE_KEYS:
-    print("Gemini keys are invalid. " + API_KEY_SETUP_MESSAGE)
+    print("Groq keys are invalid. " + API_KEY_SETUP_MESSAGE)
 elif not ACTIVE_KEYS:
     print(API_KEY_SETUP_MESSAGE)
 
 current_key_index = 0
 current_model_index = 0
 client = None
-chat_session = None
+chat_history = []
 
 master_data_path = os.path.join(script_dir, "master_data.txt")
-
 if os.path.exists(master_data_path):
     with open(master_data_path, "r", encoding="utf-8") as file:
         college_knowledge = file.read()
@@ -100,76 +91,60 @@ Do not add information that was not requested. Avoid stiff language and repetiti
 """
 
 
-def _build_generation_config(model_name):
-    """Build generation config tuned for fast, concise voice responses."""
-    config_kwargs = {
-        "system_instruction": bot_rules,
-        "max_output_tokens": 250,
-    }
-    if model_name.startswith(("gemini-3", "gemini-4")):
-        thinking_cfg_cls = getattr(types, "ThinkingConfig", None)
-        thinking_level_cls = getattr(types, "ThinkingLevel", None)
-        if thinking_cfg_cls is not None and thinking_level_cls is not None:
-            low_level = getattr(thinking_level_cls, "LOW", None)
-            if low_level is not None:
-                try:
-                    config_kwargs["thinking_config"] = thinking_cfg_cls(
-                        thinking_level=low_level
-                    )
-                except Exception:
-                    pass
-    return types.GenerateContentConfig(**config_kwargs)
+def _refresh_available_models():
+    """Auto-discover active chat models from the Groq account."""
+    global GROQ_MODELS
+    if client is None:
+        return
+    try:
+        available = [
+            m.id for m in client.models.list().data
+            if getattr(m, "id", None)
+            and not any(bad in m.id.lower() for bad in ("whisper", "guard", "tts", "orpheus", "safeguard"))
+        ]
+        for m_id in available:
+            if m_id not in GROQ_MODELS:
+                GROQ_MODELS.append(m_id)
+        if available and GROQ_MODELS[0] not in available:
+            for preferred in ("llama-3.1-8b-instant", "openai/gpt-oss-120b", "meta-llama/llama-4-scout-17b-16e-instruct"):
+                if preferred in available:
+                    GROQ_MODELS.remove(preferred)
+                    GROQ_MODELS.insert(0, preferred)
+                    break
+            else:
+                first_valid = available[0]
+                GROQ_MODELS.remove(first_valid)
+                GROQ_MODELS.insert(0, first_valid)
+    except Exception as e:
+        print(f"Could not fetch Groq model list: {e}")
 
 
-def init_genai_client(preserve_history=True):
-    """Initialize the Gemini client and chat session for the active key and model."""
-    global current_key_index, current_model_index, client, chat_session
-
+def init_groq_client(discover_models=False):
+    global current_key_index, current_model_index, client
     if not ACTIVE_KEYS:
-        raise RuntimeError("No Gemini API key is available.")
-
+        raise RuntimeError("No Groq API key is available.")
     current_key_index %= len(ACTIVE_KEYS)
-    current_model_index %= len(GEMINI_MODELS)
-    model_name = GEMINI_MODELS[current_model_index]
-
-    history = None
-    if preserve_history and chat_session is not None:
-        try:
-            history = list(chat_session.get_history())
-        except Exception:
-            history = None
-
-    create_kwargs = {
-        "model": model_name,
-        "config": _build_generation_config(model_name),
-    }
-    if history:
-        create_kwargs["history"] = history
-
-    client = genai.Client(api_key=ACTIVE_KEYS[current_key_index])
-    chat_session = client.chats.create(**create_kwargs)
-    print(f"Using Gemini API key index: {current_key_index} with model {model_name}")
+    client = Groq(api_key=ACTIVE_KEYS[current_key_index])
+    if discover_models:
+        _refresh_available_models()
+    current_model_index %= len(GROQ_MODELS)
+    print(f"Using Groq API key index: {current_key_index} with model {GROQ_MODELS[current_model_index]}")
 
 
 if ACTIVE_KEYS:
     try:
-        init_genai_client(preserve_history=False)
+        init_groq_client(discover_models=True)
     except Exception as error:
-        print(f"Initial Gemini setup error: {error}")
+        print(f"Initial Groq setup error: {error}")
 
 
 # =====================================================================
 # 2. SPEECH FUNCTIONS
 # =====================================================================
 def text_for_speech(text):
-    """Remove the configured word from spoken audio only."""
     if not REFUSE_TO_SAY.strip():
         return text
-
-    pattern = re.compile(
-        rf"(?<!\w){re.escape(REFUSE_TO_SAY.strip())}(?!\w)",
-        flags=re.IGNORECASE
-    )
+    pattern = re.compile(rf"(?<!\w){re.escape(REFUSE_TO_SAY.strip())}(?!\w)", flags=re.IGNORECASE)
     cleaned = pattern.sub("", text)
     cleaned = re.sub(r"\s+([,.!?;:])", r"\1", cleaned)
     cleaned = re.sub(r"\s{2,}", " ", cleaned)
@@ -183,20 +158,15 @@ EDGE_TTS_COOLDOWN_SECONDS = 300.0
 
 
 def _speak_local(spoken_text):
-    """Speak synchronously using the offline pyttsx3 voice."""
     with _audio_lock:
         try:
             engine = pyttsx3.init()
             engine.setProperty("rate", 165)
-
             for voice in engine.getProperty("voices"):
                 description = f"{voice.name} {voice.id}".lower()
-                if any(word in description for word in (
-                    "male", "david", "mark", "george", "daniel", "ryan"
-                )):
+                if any(word in description for word in ("male", "david", "mark", "george", "daniel", "ryan")):
                     engine.setProperty("voice", voice.id)
                     break
-
             engine.say(spoken_text)
             engine.runAndWait()
         except Exception as error:
@@ -204,9 +174,7 @@ def _speak_local(spoken_text):
 
 
 def speak_text(text):
-    """Speak with Edge TTS when reachable, skipping straight to local TTS during outages."""
     global _edge_tts_retry_after
-
     spoken_text = text_for_speech(text)
     if not spoken_text:
         return
@@ -269,7 +237,6 @@ def speak_text(text):
 
 
 def play_sound_effect(effect_type, duration=0.2):
-    """Play a soft original tone or a short rising three-note wake chime."""
     with _audio_lock:
         try:
             sample_rate = 44100
@@ -337,27 +304,16 @@ def ui_status(status=None, hearing=None):
 
 
 def _is_model_level_error(error):
-    """Return True when the error indicates the selected model is unavailable or overloaded."""
     message = str(error).lower()
     return any(
         token in message
-        for token in (
-            "503",
-            "unavailable",
-            "high demand",
-            "overloaded",
-            "404",
-            "not_found",
-            "model not found",
-        )
+        for token in ("503", "unavailable", "overloaded", "404", "not_found", "model_not_found", "decommissioned")
     )
 
 
 def _next_candidate_pair(current_model, current_key, tried_pairs, prefer_model_switch):
-    """Pick the next untried (model_index, key_index) pair."""
-    num_models = len(GEMINI_MODELS)
+    num_models = len(GROQ_MODELS)
     num_keys = len(ACTIVE_KEYS)
-
     if prefer_model_switch:
         candidates = [
             ((current_model + m_off) % num_models, (current_key + k_off) % num_keys)
@@ -370,7 +326,6 @@ def _next_candidate_pair(current_model, current_key, tried_pairs, prefer_model_s
             for m_off in range(num_models)
             for k_off in range(num_keys)
         ]
-
     for pair in candidates:
         if pair not in tried_pairs:
             return pair
@@ -378,10 +333,10 @@ def _next_candidate_pair(current_model, current_key, tried_pairs, prefer_model_s
 
 
 def process_query_threaded(query, follow_up_mode=False):
-    global current_key_index, current_model_index, chat_session, is_processing
+    global current_key_index, current_model_index, client, chat_history, is_processing
 
-    if not ACTIVE_KEYS or chat_session is None:
-        ui_status("Gemini key required", None)
+    if not ACTIVE_KEYS or client is None:
+        ui_status("Groq key required", None)
         ui_chat("System", API_KEY_SETUP_MESSAGE)
         return
 
@@ -390,24 +345,35 @@ def process_query_threaded(query, follow_up_mode=False):
     threading.Thread(target=play_sound_effect, args=("processing",), daemon=True).start()
 
     ai_reply = (
-        "I couldn't get a response from Gemini. Check the API key, "
-        "internet connection, and project access, then try again."
+        "I couldn't get a response from Groq. Check the API key, "
+        "internet connection, and model name, then try again."
     )
 
     tried_pairs = set()
     transient_retries = 0
-    max_single_pair_retries = 2 if (len(GEMINI_MODELS) == 1 and len(ACTIVE_KEYS) == 1) else 0
+    max_single_pair_retries = 2 if (len(GROQ_MODELS) == 1 and len(ACTIVE_KEYS) == 1) else 0
+
+    messages_payload = [{"role": "system", "content": bot_rules}]
+    messages_payload.extend(chat_history[-10:])
+    messages_payload.append({"role": "user", "content": query})
 
     while True:
+        model_name = GROQ_MODELS[current_model_index]
         try:
-            response = chat_session.send_message(query)
-            ai_reply = response.text or "No reply received."
+            completion = client.chat.completions.create(
+                model=model_name,
+                messages=messages_payload,
+                max_tokens=250,
+                temperature=0.6,
+            )
+            ai_reply = (completion.choices[0].message.content or "").strip() or "No reply received."
+            chat_history.append({"role": "user", "content": query})
+            chat_history.append({"role": "assistant", "content": ai_reply})
+            if len(chat_history) > 20:
+                chat_history = chat_history[-20:]
             break
         except Exception as error:
-            model_name = GEMINI_MODELS[current_model_index]
-            print(
-                f"API key index {current_key_index} with model {model_name} failed: {error}"
-            )
+            print(f"Groq API key index {current_key_index} with model {model_name} failed: {error}")
             tried_pairs.add((current_model_index, current_key_index))
             is_model_error = _is_model_level_error(error)
 
@@ -431,9 +397,9 @@ def process_query_threaded(query, follow_up_mode=False):
             current_key_index = next_key
 
             try:
-                init_genai_client(preserve_history=True)
+                init_groq_client(discover_models=False)
             except Exception as init_error:
-                print(f"Gemini client initialization failed: {init_error}")
+                print(f"Groq client initialization failed: {init_error}")
                 break
 
             if not switched_model:
@@ -458,9 +424,7 @@ def process_query_threaded(query, follow_up_mode=False):
 def py_send_text(query):
     query = (query or "").strip()
     if query and not is_processing:
-        threading.Thread(
-            target=process_query_threaded, args=(query,), daemon=True
-        ).start()
+        threading.Thread(target=process_query_threaded, args=(query,), daemon=True).start()
 
 
 @eel.expose
@@ -486,7 +450,6 @@ FOLLOW_UP_SECONDS = float(os.getenv("JARVIS_FOLLOW_UP_SECONDS", "15"))
 
 
 def _recognize_audio(recognizer, audio):
-    """Recognize speech in en-IN with an en-US fallback."""
     try:
         return recognizer.recognize_google(audio, language="en-IN")
     except sr.UnknownValueError:
@@ -494,7 +457,6 @@ def _recognize_audio(recognizer, audio):
 
 
 def _extract_wake_and_command(text):
-    """Return (has_wake_word, inline_command) from recognized wake-stage speech."""
     wake_pattern = "|".join(re.escape(word) for word in WAKE_WORDS)
     pattern = re.compile(rf"\b(?:{wake_pattern})\b", flags=re.IGNORECASE)
     match = pattern.search(text)
@@ -530,8 +492,7 @@ def listen_continuous():
 
         if source is None:
             raise RuntimeError(
-                "No usable microphone found. " +
-                ("; ".join(mic_errors[-3:]) if mic_errors else "")
+                "No usable microphone found. " + ("; ".join(mic_errors[-3:]) if mic_errors else "")
             )
 
         recognizer.adjust_for_ambient_noise(source, duration=0.5)
